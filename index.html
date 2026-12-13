@@ -845,19 +845,43 @@ function calculate() {
     };
   });
 
-  const debtors = rows.filter(r => r.diff < -EPS).map(r => ({name:r.name, bal:-r.diff})).sort((a,b)=>b.bal-a.bal);
-  const creditors = rows.filter(r => r.diff > EPS).map(r => ({name:r.name, bal:r.diff})).sort((a,b)=>b.bal-a.bal);
+  // 分開「要畀錢」同「要收錢」嘅人
+  let debtors = rows.filter(r => r.diff < -EPS).map(r => ({name:r.name, bal:-r.diff})).sort((a,b)=>b.bal-a.bal);
+  let creditors = rows.filter(r => r.diff > EPS).map(r => ({name:r.name, bal:r.diff})).sort((a,b)=>b.bal-a.bal);
 
   const transfers = [];
+  
+  // 【核心優化】：優先處理「可以一筆過找清」嘅配對
+  // 第一輪：搵出「欠款金額」同「收款金額」完全相同嘅人，直接配對
+  for (let i = debtors.length - 1; i >= 0; i--) {
+    for (let j = creditors.length - 1; j >= 0; j--) {
+      if (Math.abs(debtors[i].bal - creditors[j].bal) < EPS) {
+        transfers.push({from: debtors[i].name, to: creditors[j].name, amount: round(debtors[i].bal)});
+        debtors.splice(i, 1);
+        creditors.splice(j, 1);
+        break;
+      }
+    }
+  }
+
+  // 第二輪：處理剩低嘅人（優先讓欠錢嘅人一次過找清，如果收款人額度唔夠才拆）
   let di = 0, ci = 0;
   while (di < debtors.length && ci < creditors.length) {
     const pay = Math.min(debtors[di].bal, creditors[ci].bal);
-    if (pay > EPS) transfers.push({from: debtors[di].name, to: creditors[ci].name, amount: round(pay)});
+    if (pay > EPS) {
+      transfers.push({from: debtors[di].name, to: creditors[ci].name, amount: round(pay)});
+    }
     debtors[di].bal -= pay;
     creditors[ci].bal -= pay;
+    
+    // 如果欠錢嘅人找清咗，換下一個欠錢嘅人
     if (debtors[di].bal < EPS) di++;
+    // 如果收錢嘅人收齊咗，換下一個收錢嘅人
     if (creditors[ci].bal < EPS) ci++;
   }
+
+  // 重新按金額排序一下轉帳紀錄，令畫面好睇啲
+  transfers.sort((a, b) => b.amount - a.amount);
 
   let detailHTML = '';
   rows.forEach(r => {
