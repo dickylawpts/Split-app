@@ -813,6 +813,7 @@ function clearAll() {
 }
 
 // ===== 結算 =====
+// ===== 結算 =====
 function calculate() {
   const list = getPeople();
   const result = document.getElementById('result');
@@ -850,38 +851,29 @@ function calculate() {
   let creditors = rows.filter(r => r.diff > EPS).map(r => ({name:r.name, bal:r.diff})).sort((a,b)=>b.bal-a.bal);
 
   const transfers = [];
-  
-  // 【核心優化】：優先處理「可以一筆過找清」嘅配對
-  // 第一輪：搵出「欠款金額」同「收款金額」完全相同嘅人，直接配對
-  for (let i = debtors.length - 1; i >= 0; i--) {
-    for (let j = creditors.length - 1; j >= 0; j--) {
-      if (Math.abs(debtors[i].bal - creditors[j].bal) < EPS) {
-        transfers.push({from: debtors[i].name, to: creditors[j].name, amount: round(debtors[i].bal)});
-        debtors.splice(i, 1);
-        creditors.splice(j, 1);
-        break;
+
+  // 【中間人代墊方案】：所有欠錢的人，全部把錢交給「最大債主」（收款金額最高的人）
+  if (debtors.length > 0 && creditors.length > 0) {
+    const mainCreditor = creditors[0]; // 收款金額最高的人
+    let totalCollected = 0;
+
+    // 1. 所有欠錢的人，把錢全部轉給最大債主
+    debtors.forEach(d => {
+      transfers.push({from: d.name, to: mainCreditor.name, amount: round(d.bal)});
+      totalCollected += d.bal;
+    });
+
+    // 2. 最大債主收回自己的錢後，把多收的錢轉給其他債主
+    let remainingToCollect = totalCollected;
+    for (let i = 1; i < creditors.length; i++) {
+      const c = creditors[i];
+      const pay = Math.min(remainingToCollect, c.bal);
+      if (pay > EPS) {
+        transfers.push({from: mainCreditor.name, to: c.name, amount: round(pay)});
+        remainingToCollect -= pay;
       }
     }
   }
-
-  // 第二輪：處理剩低嘅人（優先讓欠錢嘅人一次過找清，如果收款人額度唔夠才拆）
-  let di = 0, ci = 0;
-  while (di < debtors.length && ci < creditors.length) {
-    const pay = Math.min(debtors[di].bal, creditors[ci].bal);
-    if (pay > EPS) {
-      transfers.push({from: debtors[di].name, to: creditors[ci].name, amount: round(pay)});
-    }
-    debtors[di].bal -= pay;
-    creditors[ci].bal -= pay;
-    
-    // 如果欠錢嘅人找清咗，換下一個欠錢嘅人
-    if (debtors[di].bal < EPS) di++;
-    // 如果收錢嘅人收齊咗，換下一個收錢嘅人
-    if (creditors[ci].bal < EPS) ci++;
-  }
-
-  // 重新按金額排序一下轉帳紀錄，令畫面好睇啲
-  transfers.sort((a, b) => b.amount - a.amount);
 
   let detailHTML = '';
   rows.forEach(r => {
