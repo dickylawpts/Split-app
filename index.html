@@ -256,7 +256,7 @@
 
     <div class="card">
       <h2>各人出資</h2>
-      <div class="head-row"><span>姓名</span><span>出資金額</span></div>
+      <div class="head-row"><span>姓名</span><span>出資金額</span><span>份數</span></div>
       <div id="list"></div>
       <div class="total-bar"><span>總支出</span><b id="total">$0.00</b></div>
     </div>
@@ -336,7 +336,7 @@ function blankProject(name) {
     id: uid(),
     name: name || '未命名專案',
     currency: 'HKD',
-    people: [{name:'',amount:''},{name:'',amount:''},{name:'',amount:''}]
+    people: [{name:'',amount:'',shares:'1'},{name:'',amount:'',shares:'1'},{name:'',amount:'',shares:'1'}]
   };
 }
 
@@ -473,9 +473,8 @@ function subscribeRoom(code) {
 
   roomRef = db.ref('rooms/' + code + '/state');
 
-  // 重要：只有喺「本地冇未完成寫入」時，先接受遠端資料
   roomRef.on('value', snap => {
-    if (pendingWrites > 0) return; // 本地寫入進行中，忽略遠端
+    if (pendingWrites > 0) return;
     const data = snap.val();
     if (data) {
       state = data;
@@ -489,7 +488,6 @@ function subscribeRoom(code) {
     }
   });
 
-  // 線上人數
   onlineRef = db.ref('rooms/' + code + '/online');
   const myRef = onlineRef.child(currentUser.uid);
 
@@ -551,7 +549,7 @@ function copyRoomLink() {
   copyToClipboard(url.toString());
 }
 
-// ===== 同步（關鍵修正） =====
+// ===== 同步 =====
 let syncTimer = null;
 
 function syncToFirebase() {
@@ -562,7 +560,6 @@ function syncToFirebase() {
     roomRef.set(JSON.parse(JSON.stringify(state)))
       .catch(err => console.error('同步失敗', err))
       .finally(() => {
-        // 延遲少少，等 Firebase 回音到達後再解除鎖
         setTimeout(() => {
           pendingWrites = Math.max(0, pendingWrites - 1);
         }, 600);
@@ -570,7 +567,6 @@ function syncToFirebase() {
   }, 400);
 }
 
-// 立即同步（用喺新增/刪除專案等關鍵操作）
 function syncNow(callback) {
   if (!currentRoom || !roomRef) {
     if (callback) callback();
@@ -656,18 +652,14 @@ function switchProjectById(id) {
 }
 
 function newProject() {
-  const name = prompt('新專案名稱：', '專案 ' + (state.projects.length + 1));
-  if (name === null) return;
+  const p = blankProject('專案 ' + (state.projects.length + 1));
+  const currP = currentProject();
+  if (currP) p.currency = currP.currency;
 
-  const p = blankProject((name || '').trim() || '未命名專案');
   state.projects.push(p);
   state.currentId = p.id;
-
-  // 立即渲染本地，唔等 Firebase
   renderAll();
-  toast('已新增專案');
-
-  // 然後同步
+  toast('已新增專案，請在上方輸入名稱');
   syncNow();
 }
 
@@ -710,7 +702,7 @@ function setCount() {
   n = Math.max(1, Math.min(MAX, n));
   document.getElementById('count').value = n;
 
-  while (p.people.length < n) p.people.push({name:'', amount:''});
+  while (p.people.length < n) p.people.push({name:'', amount:'', shares:'1'});
   p.people = p.people.slice(0, n);
 
   render();
@@ -723,6 +715,12 @@ function render() {
   if (!p) return;
   const list = document.getElementById('list');
   list.innerHTML = '';
+  
+  const headRow = document.querySelector('.head-row');
+  if (headRow) {
+    headRow.innerHTML = '<span style="flex:2">姓名</span><span style="flex:1.4">出資金額</span><span style="flex:1;text-align:center">份數</span>';
+  }
+
   p.people.forEach((person, i) => {
     const row = document.createElement('div');
     row.className = 'row';
@@ -731,7 +729,7 @@ function render() {
     nameInput.type = 'text';
     nameInput.className = 'name';
     nameInput.placeholder = '第 ' + (i+1) + ' 人';
-    nameInput.value = person.name;
+    nameInput.value = person.name || '';
     nameInput.oninput = e => {
       p.people[i].name = e.target.value;
       syncToFirebase();
@@ -743,11 +741,26 @@ function render() {
     amtInput.placeholder = '0';
     amtInput.step = getDecimals() === 0 ? '1' : '0.01';
     amtInput.min = '0';
-    amtInput.value = person.amount;
+    amtInput.value = person.amount || '';
     amtInput.oninput = e => {
       p.people[i].amount = e.target.value;
       updateTotal();
       renderProjectList();
+      syncToFirebase();
+    };
+
+    const sharesInput = document.createElement('input');
+    sharesInput.type = 'number';
+    sharesInput.className = 'amt';
+    sharesInput.style.flex = '1';
+    sharesInput.style.maxWidth = '60px';
+    sharesInput.style.textAlign = 'center';
+    sharesInput.placeholder = '1';
+    sharesInput.min = '1';
+    sharesInput.step = '1';
+    sharesInput.value = person.shares || '1';
+    sharesInput.oninput = e => {
+      p.people[i].shares = e.target.value;
       syncToFirebase();
     };
 
@@ -764,6 +777,7 @@ function render() {
 
     row.appendChild(nameInput);
     row.appendChild(amtInput);
+    row.appendChild(sharesInput);
     row.appendChild(del);
     list.appendChild(row);
   });
@@ -781,7 +795,8 @@ function getPeople() {
   return p.people
     .map((x, i) => ({
       name: (x.name || '').trim() || ('第 ' + (i+1) + ' 人'),
-      amount: parseFloat(x.amount) || 0
+      amount: parseFloat(x.amount) || 0,
+      shares: parseFloat(x.shares) || 1
     }))
     .filter(x => x.amount > 0 || (x.name && x.name.indexOf('第 ') !== 0));
 }
@@ -789,7 +804,7 @@ function getPeople() {
 function clearAll() {
   if (!confirm('確定清除此專案的所有人員和金額？')) return;
   const p = currentProject();
-  p.people = [{name:'',amount:''},{name:'',amount:''},{name:'',amount:''}];
+  p.people = [{name:'',amount:'',shares:'1'},{name:'',amount:'',shares:'1'},{name:'',amount:'',shares:'1'}];
   document.getElementById('count').value = 3;
   document.getElementById('result').innerHTML = '';
   render();
@@ -809,13 +824,26 @@ function calculate() {
   }
 
   const total = list.reduce((s,x) => s + x.amount, 0);
-  const n = list.length;
-  const avg = total / n;
+  const totalShares = list.reduce((s,x) => s + x.shares, 0);
+  
+  if (totalShares === 0) {
+    result.innerHTML = '<div class="card"><div class="empty">總份數不能為 0</div></div>';
+    return;
+  }
+
+  const pricePerShare = total / totalShares;
   const d = getDecimals();
   const round = v => Math.round(v * Math.pow(10,d)) / Math.pow(10,d);
   const EPS = d === 0 ? 0.5 : 0.005;
 
-  const rows = list.map(x => ({...x, diff: round(x.amount - avg)}));
+  const rows = list.map(x => {
+    const shouldPay = x.shares * pricePerShare;
+    return {
+      ...x,
+      shouldPay: round(shouldPay),
+      diff: round(x.amount - shouldPay)
+    };
+  });
 
   const debtors = rows.filter(r => r.diff < -EPS).map(r => ({name:r.name, bal:-r.diff})).sort((a,b)=>b.bal-a.bal);
   const creditors = rows.filter(r => r.diff > EPS).map(r => ({name:r.name, bal:r.diff})).sort((a,b)=>b.bal-a.bal);
@@ -837,7 +865,7 @@ function calculate() {
     const sign = r.diff > EPS ? '+' : '';
     const label = r.diff > EPS ? '多付，應收回' : (r.diff < -EPS ? '少付，應補回' : '剛好');
     detailHTML += '<div class="summary">'
-      + '<span class="label">' + escapeHtml(r.name) + '<span class="badge">' + label + '</span></span>'
+      + '<span class="label">' + escapeHtml(r.name) + ' <span style="font-size:12px;color:#98a2b3">(' + r.shares + '份)</span><span class="badge">' + label + '</span></span>'
       + '<span class="val ' + cls + '">' + sign + fmtCur(p.currency, r.diff) + '</span>'
       + '</div>';
   });
@@ -863,8 +891,8 @@ function calculate() {
     + '<h2>' + escapeHtml(p.name) + '</h2>'
     + '<div style="font-size:12px;color:#98a2b3;margin-bottom:8px">計算時間：' + stamp + '</div>'
     + '<div class="summary"><span class="label">總支出</span><span class="val">' + fmtCur(p.currency, total) + '</span></div>'
-    + '<div class="summary"><span class="label">人數</span><span class="val">' + n + ' 人</span></div>'
-    + '<div class="summary"><span class="label">平均每人應付</span><span class="val">' + fmtCur(p.currency, avg) + '</span></div>'
+    + '<div class="summary"><span class="label">總份數</span><span class="val">' + totalShares + ' 份</span></div>'
+    + '<div class="summary"><span class="label">每份金額</span><span class="val">' + fmtCur(p.currency, pricePerShare) + '</span></div>'
     + '</div>'
     + '<div class="card"><h2>每人明細</h2>' + detailHTML + '</div>'
     + '<div class="card"><h2>誰要補給誰（共 ' + transfers.length + ' 筆）</h2>' + transferHTML + '</div>'
@@ -877,7 +905,7 @@ function calculate() {
     + '<button class="ghost" onclick="printPage()">🖨️ 打印 / 存 PDF</button>'
     + '</div>';
 
-  lastResult = {project: p, total, n, avg, rows, transfers, stamp};
+  lastResult = {project: p, total, totalShares, pricePerShare, rows, transfers, stamp};
   lastAllResult = null;
 }
 
@@ -895,17 +923,29 @@ function calculateAllProjects() {
     validProjectCount++;
 
     const rate = RATES_TO_HKD[proj.currency] || 1;
+    
+    let totalShares = 0;
+    proj.people.forEach(x => totalShares += (parseFloat(x.shares) || 1));
+    if (totalShares === 0) totalShares = 1;
+
     proj.people.forEach((x, i) => {
       const amt = parseFloat(x.amount) || 0;
-      if (amt <= 0) return;
+      const shares = parseFloat(x.shares) || 1;
       const rawName = (x.name || '').trim() || ('第 ' + (i+1) + ' 人');
       const key = rawName.toLowerCase();
+      
       if (!peopleMap.has(key)) {
-        peopleMap.set(key, {displayName: rawName, paidHKD: 0, details: []});
+        peopleMap.set(key, {displayName: rawName, paidHKD: 0, shouldPayHKD: 0, details: []});
       }
       const person = peopleMap.get(key);
       person.paidHKD += amt * rate;
-      person.details.push({project: proj.name, amount: amt, currency: proj.currency});
+      
+      const shouldPay = (amt / totalShares) * shares * rate;
+      person.shouldPayHKD += shouldPay;
+
+      if(amt > 0) {
+        person.details.push({project: proj.name, amount: amt, currency: proj.currency});
+      }
     });
 
     grandTotalHKD += projTotal * rate;
@@ -925,15 +965,16 @@ function calculateAllProjects() {
 
   const n = peopleMap.size;
   const grandTotal = grandTotalHKD / displayRate;
-  const avg = grandTotal / n;
 
   const rows = [];
   peopleMap.forEach(person => {
     const paid = person.paidHKD / displayRate;
+    const shouldPay = person.shouldPayHKD / displayRate;
     rows.push({
       name: person.displayName,
       paid,
-      diff: round(paid - avg),
+      shouldPay,
+      diff: round(paid - shouldPay),
       details: person.details
     });
   });
@@ -1000,7 +1041,6 @@ function calculateAllProjects() {
     + '<div class="summary"><span class="label">專案數</span><span class="val">' + validProjectCount + ' 個</span></div>'
     + '<div class="summary"><span class="label">參與人數</span><span class="val">' + n + ' 人</span></div>'
     + '<div class="summary"><span class="label">總支出</span><span class="val">' + fmtCur(displayCurrency, grandTotal) + '</span></div>'
-    + '<div class="summary"><span class="label">平均每人應付</span><span class="val">' + fmtCur(displayCurrency, avg) + '</span></div>'
     + note
     + '</div>'
     + '<div class="card"><h2>每人出資明細</h2>' + detailHTML + '</div>'
@@ -1014,7 +1054,7 @@ function calculateAllProjects() {
     + '<button class="ghost" onclick="printPage()">🖨️ 打印 / 存 PDF</button>'
     + '</div>';
 
-  lastAllResult = {displayCurrency, grandTotal, n, avg, rows, transfers, validProjectCount, stamp};
+  lastAllResult = {displayCurrency, grandTotal, n, rows, transfers, validProjectCount, stamp};
   lastResult = null;
 }
 
@@ -1022,18 +1062,18 @@ function calculateAllProjects() {
 function buildText() {
   if (lastAllResult) return buildAllText();
   if (!lastResult) return '';
-  const {project, total, n, avg, rows, transfers, stamp} = lastResult;
+  const {project, total, totalShares, pricePerShare, rows, transfers, stamp} = lastResult;
 
   let t = '📊 ' + project.name + '\n──────────────\n';
   t += '計算時間：' + (stamp || '') + '\n';
   t += '總支出：' + fmtCur(project.currency, total) + '\n';
-  t += '人數：' + n + ' 人\n';
-  t += '平均每人應付：' + fmtCur(project.currency, avg) + '\n\n';
+  t += '總份數：' + totalShares + ' 份\n';
+  t += '每份金額：' + fmtCur(project.currency, pricePerShare) + '\n\n';
   t += '【每人明細】\n';
   rows.forEach(r => {
     const sign = r.diff > 0 ? '+' : '';
     const label = r.diff > 0.001 ? '多付' : (r.diff < -0.001 ? '少付' : '剛好');
-    t += r.name + '：出 ' + fmtCur(project.currency, r.amount) + '（' + label + ' ' + sign + fmtCur(project.currency, r.diff) + '）\n';
+    t += r.name + ' (' + r.shares + '份)：出 ' + fmtCur(project.currency, r.amount) + '（' + label + ' ' + sign + fmtCur(project.currency, r.diff) + '）\n';
   });
   t += '\n【轉帳清單】\n';
   if (transfers.length === 0) t += '無需補錢 ✓\n';
@@ -1043,14 +1083,13 @@ function buildText() {
 
 function buildAllText() {
   if (!lastAllResult) return '';
-  const {displayCurrency, grandTotal, n, avg, rows, transfers, validProjectCount, stamp} = lastAllResult;
+  const {displayCurrency, grandTotal, n, rows, transfers, validProjectCount, stamp} = lastAllResult;
 
   let t = '📊 全部專案合計\n──────────────\n';
   t += '計算時間：' + (stamp || '') + '\n';
   t += '專案數：' + validProjectCount + ' 個\n';
   t += '人數：' + n + ' 人\n';
-  t += '總支出：' + fmtCur(displayCurrency, grandTotal) + '\n';
-  t += '平均每人應付：' + fmtCur(displayCurrency, avg) + '\n\n';
+  t += '總支出：' + fmtCur(displayCurrency, grandTotal) + '\n\n';
   t += '【每人出資明細】\n';
   rows.forEach(r => {
     const sign = r.diff > 0 ? '+' : '';
@@ -1149,20 +1188,21 @@ function exportFile() {
       const list = proj.people
         .map((x, i) => ({
           name: (x.name || '').trim() || ('第 ' + (i+1) + ' 人'),
-          amount: parseFloat(x.amount) || 0
+          amount: parseFloat(x.amount) || 0,
+          shares: parseFloat(x.shares) || 1
         }))
         .filter(x => x.amount > 0 || (x.name && x.name.indexOf('第 ') !== 0));
 
       if (list.length < 1) return;
 
       const total = list.reduce((s,x) => s + x.amount, 0);
-      const n = list.length;
-      const avg = total / n;
+      const totalShares = list.reduce((s,x) => s + x.shares, 0) || 1;
+      const avg = total / totalShares;
       const d = CURRENCIES[proj.currency] ? CURRENCIES[proj.currency].decimals : 2;
       const round = v => Math.round(v * Math.pow(10,d)) / Math.pow(10,d);
       const EPS = d === 0 ? 0.5 : 0.005;
 
-      const rows = list.map(x => ({...x, diff: round(x.amount - avg)}));
+      const rows = list.map(x => ({...x, diff: round(x.amount - (x.shares * avg))}));
 
       const debtors = rows.filter(r => r.diff < -EPS).map(r => ({name:r.name, bal:-r.diff})).sort((a,b)=>b.bal-a.bal);
       const creditors = rows.filter(r => r.diff > EPS).map(r => ({name:r.name, bal:r.diff})).sort((a,b)=>b.bal-a.bal);
@@ -1183,7 +1223,7 @@ function exportFile() {
         const cls = r.diff > EPS ? 'pos' : (r.diff < -EPS ? 'neg' : '');
         const sign = r.diff > EPS ? '+' : '';
         const label = r.diff > EPS ? '多付，應收回' : (r.diff < -EPS ? '少付，應補回' : '剛好');
-        detailHTML += '<div class="summary"><span class="label">' + escapeHtml(r.name) + '<span class="badge">' + label + '</span></span><span class="val ' + cls + '">' + sign + fmtCur(proj.currency, r.diff) + '</span></div>';
+        detailHTML += '<div class="summary"><span class="label">' + escapeHtml(r.name) + ' (' + r.shares + '份)<span class="badge">' + label + '</span></span><span class="val ' + cls + '">' + sign + fmtCur(proj.currency, r.diff) + '</span></div>';
       });
 
       let transferHTML = '';
@@ -1197,8 +1237,8 @@ function exportFile() {
 
       reportHTML += '<div class="card"><h2>' + escapeHtml(proj.name) + '</h2>'
         + '<div class="summary"><span class="label">總支出</span><span class="val">' + fmtCur(proj.currency, total) + '</span></div>'
-        + '<div class="summary"><span class="label">人數</span><span class="val">' + n + ' 人</span></div>'
-        + '<div class="summary"><span class="label">平均每人應付</span><span class="val">' + fmtCur(proj.currency, avg) + '</span></div>'
+        + '<div class="summary"><span class="label">總份數</span><span class="val">' + totalShares + ' 份</span></div>'
+        + '<div class="summary"><span class="label">每份金額</span><span class="val">' + fmtCur(proj.currency, avg) + '</span></div>'
         + '</div>'
         + '<div class="card"><h2>每人明細</h2>' + detailHTML + '</div>'
         + '<div class="card"><h2>誰要補給誰</h2>' + transferHTML + '</div>';
